@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>T 型摆 — 混沌运动模拟</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif;background:#1a1a2e}
+canvas{display:block}
+
+#controls{
+  position:absolute;top:16px;left:16px;
+  background:rgba(15,15,30,.85);
+  backdrop-filter:blur(10px);
+  border:1px solid rgba(255,255,255,.08);
+  border-radius:12px;padding:18px 20px;
+  color:#ccc;font-size:13px;width:260px;
+  user-select:none;
+}
+#controls h2{font-size:15px;color:#e0e0e0;margin-bottom:12px;font-weight:600;letter-spacing:.5px}
+.ctrl-group{margin-bottom:10px}
+.ctrl-group label{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+.ctrl-group label span.val{color:#7eb8f7;font-variant-numeric:tabular-nums;min-width:48px;text-align:right}
+input[type=range]{width:100%;accent-color:#5b8cd6;height:4px;cursor:pointer}
+.btn-row{display:flex;gap:8px;margin-top:14px}
+.btn-row button{
+  flex:1;padding:7px 0;border:1px solid rgba(255,255,255,.12);
+  border-radius:8px;background:rgba(255,255,255,.06);
+  color:#ccc;font-size:13px;cursor:pointer;transition:background .15s;
+}
+.btn-row button:hover{background:rgba(255,255,255,.12)}
+.btn-row button.active{background:rgba(91,140,214,.25);border-color:#5b8cd6;color:#7eb8f7}
+.toggle-row{display:flex;align-items:center;justify-content:space-between;margin-top:10px}
+.toggle-row .switch{
+  width:38px;height:20px;border-radius:10px;background:rgba(255,255,255,.12);
+  position:relative;cursor:pointer;transition:background .2s;
+}
+.toggle-row .switch.on{background:#5b8cd6}
+.toggle-row .switch::after{
+  content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;
+  border-radius:50%;background:#fff;transition:transform .2s;
+}
+.toggle-row .switch.on::after{transform:translateX(18px)}
+
+.mode-row{display:flex;gap:6px;margin-bottom:14px}
+.mode-row button{
+  flex:1;padding:8px 0;border:1px solid rgba(255,255,255,.1);
+  border-radius:8px;background:rgba(255,255,255,.04);
+  color:#999;font-size:12.5px;cursor:pointer;transition:all .15s;font-weight:500;
+}
+.mode-row button:hover{background:rgba(255,255,255,.08)}
+.mode-row button.active{background:rgba(91,140,214,.3);border-color:#5b8cd6;color:#8cc4ff}
+
+.sep{height:1px;background:rgba(255,255,255,.06);margin:12px 0}
+
+#info{
+  position:absolute;bottom:16px;left:50%;transform:translateX(-50%);
+  color:rgba(255,255,255,.35);font-size:12px;pointer-events:none;
+}
+</style>
+</head>
+<body>
+
+<div id="controls">
+  <h2>混沌摆模拟</h2>
+
+  <div class="mode-row">
+    <button id="mode-t" class="active">T 型摆</button>
+    <button id="mode-dp">经典双摆</button>
+  </div>
+
+  <div class="sep"></div>
+
+  <div class="ctrl-group">
+    <label>θ₁ 初始角度 <span class="val" id="v-t1">120°</span></label>
+    <input type="range" id="s-t1" min="-180" max="180" value="120" step="1">
+  </div>
+  <div class="ctrl-group">
+    <label>θ₂ 初始角度 <span class="val" id="v-t2">145°</span></label>
+    <input type="range" id="s-t2" min="-180" max="180" value="145" step="1">
+  </div>
+  <div class="ctrl-group">
+    <label>模拟速度 <span class="val" id="v-sp">1.0×</span></label>
+    <input type="range" id="s-sp" min="0.1" max="3" value="1" step="0.1">
+  </div>
+
+  <div class="btn-row">
+    <button id="btn-play" class="active">▶ 播放</button>
+    <button id="btn-pause">⏸ 暂停</button>
+    <button id="btn-reset">↺ 重置</button>
+  </div>
+
+  <div class="toggle-row">
+    <span>轨迹显示</span>
+    <div class="switch on" id="tog-trail"></div>
+  </div>
+</div>
+
+<div id="info">拖拽旋转 · 滚轮缩放 · 右键平移</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+
+// ─── Constants ───
+
+const DEG = Math.PI / 180;
+const GRAV = 9.81;
+const PHI = (1 + Math.sqrt(5)) / 2;
+const phi = PHI - 1;                       // 0.618
+const fGold = 1 - phi;                     // 0.382
+
+const L1 = 3.5, L2 = 5.0, m1 = 1.0, m2 = 0.8;
+const rodR = 0.07;
+const baseH = 0.35;
+const basePadY = 0.15;
+
+// ─── Mode-dependent geometry ───
+
+const modes = {
+  t:  { fAbove: fGold, label: 'T 型摆' },
+  dp: { fAbove: 0,     label: '经典双摆' },
+};
+
+let currentMode = 't';
+
+function modeGeom(mode) {
+  const f = modes[mode].fAbove;
+  const c1 = (0.5 - f) * L1;
+  const c2 = (0.5 - f) * L2;
+  const b1 = (1 - f) * L1;
+  const hangTotal = b1 + (1 - f) * L2;
+  const pivotY = hangTotal + baseH + basePadY;
+  return { f, c1, c2, b1, pivotY };
+}
+
+// ─── Physics ───
+
+let phys = {};
+
+function recomputePhysConsts() {
+  const g = modeGeom(currentMode);
+  const { c1, c2, b1 } = g;
+  const I1piv = m1 * (c1 * c1 + L1 * L1 / 12);
+  const I2piv = m2 * (c2 * c2 + L2 * L2 / 12);
+  phys = {
+    A: I1piv + m2 * b1 * b1,
+    B: I2piv,
+    C: m2 * b1 * c2,
+    G1: (m1 * c1 + m2 * b1) * GRAV,
+    G2: m2 * c2 * GRAV,
+  };
+}
+
+function computeAccel(th1, th2, w1, w2) {
+  const { A, B, C, G1, G2 } = phys;
+  const D = th1 - th2;
+  const sinD = Math.sin(D), cosD = Math.cos(D);
+  const rhs1 = -C * sinD * w2 * w2 - G1 * Math.sin(th1);
+  const rhs2 =  C * sinD * w1 * w1 - G2 * Math.sin(th2);
+  const det  = A * B - C * C * cosD * cosD;
+  return [(B * rhs1 - C * cosD * rhs2) / det, (A * rhs2 - C * cosD * rhs1) / det];
+}
+
+function rk4Step(s, dt) {
+  const acc = (s) => computeAccel(s[0], s[1], s[2], s[3]);
+  const add = (a, b, h) => a.map((v, i) => v + h * b[i]);
+  const dr = (s, a) => [s[2], s[3], a[0], a[1]];
+  const k1 = dr(s, acc(s));
+  const s2 = add(s, k1, 0.5 * dt); const k2 = dr(s2, acc(s2));
+  const s3 = add(s, k2, 0.5 * dt); const k3 = dr(s3, acc(s3));
+  const s4 = add(s, k3, dt);        const k4 = dr(s4, acc(s4));
+  return s.map((v, i) => v + (dt / 6) * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]));
+}
+
+// ─── Simulation State ───
+
+let simState = [120 * DEG, 145 * DEG, 0, 0];
+let playing = true, simSpeed = 1.0, showTrail = true;
+const FIXED_DT = 0.0005, MAX_TRAIL = 5000;
+
+function resetSim() {
+  simState = [parseFloat(sT1.value) * DEG, parseFloat(sT2.value) * DEG, 0, 0];
+  trailIdx = 0; trailFull = false;
+  trailPositions.fill(0); trailColors.fill(0);
+  trailLine.geometry.setDrawRange(0, 0);
+}
+
+// ─── Three.js Scene ───
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1a2e);
+scene.fog = new THREE.FogExp2(0x1a1a2e, 0.008);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+camera.position.set(0, 5, 16);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+document.body.prepend(renderer.domElement);
+
+const orbitCtrl = new OrbitControls(camera, renderer.domElement);
+orbitCtrl.enableDamping = true;
+orbitCtrl.dampingFactor = 0.08;
+orbitCtrl.minDistance = 4;
+orbitCtrl.maxDistance = 40;
+
+// ─── Lighting ───
+
+scene.add(new THREE.AmbientLight(0x8090b0, 2.0));
+scene.add(new THREE.HemisphereLight(0xc0d0f0, 0x303040, 1.8));
+
+const dirLight = new THREE.DirectionalLight(0xffffff, 3.0);
+dirLight.position.set(5, 14, 8);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(1024, 1024);
+const sc = dirLight.shadow.camera;
+sc.near = 1; sc.far = 35; sc.left = -12; sc.right = 12; sc.top = 18; sc.bottom = -6;
+scene.add(dirLight);
+
+const fl = new THREE.PointLight(0x8899cc, 1.5, 40); fl.position.set(-6, 10, -4); scene.add(fl);
+const bl = new THREE.PointLight(0xffffff, 1.0, 30); bl.position.set(0, 8, -8); scene.add(bl);
+
+// ─── Ground ───
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(60, 60),
+  new THREE.MeshStandardMaterial({ color: 0x12121f, roughness: 0.9 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.01;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ─── Materials ───
+
+const metalMat = new THREE.MeshStandardMaterial({ color: 0xd0d0d5, metalness: 0.4, roughness: 0.35 });
+const darkMat  = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, metalness: 0.1, roughness: 0.7 });
+const axleMat  = new THREE.MeshStandardMaterial({ color: 0x999999, metalness: 0.3, roughness: 0.5 });
+
+// ─── Base (static) ───
+
+const base = new THREE.Mesh(new THREE.BoxGeometry(3.8, baseH, 1.6), darkMat);
+base.position.y = baseH / 2;
+base.castShadow = true;
+base.receiveShadow = true;
+scene.add(base);
+
+// ─── Dynamic Stand + Pendulum ───
+
+const standGroup = new THREE.Group();
+scene.add(standGroup);
+
+const zGap = 0.30;
+const axleRad = 0.035;
+
+let arm1Group, arm2Group, tipBottom;
+let rod1Mesh, rod2Mesh;
+let topAxle, midAxle;
+const caps = [];
+const legs = [];
+
+function clearStand() {
+  while (standGroup.children.length) standGroup.remove(standGroup.children[0]);
+  caps.length = 0;
+  legs.length = 0;
+}
+
+function buildScene(mode) {
+  clearStand();
+  const g = modeGeom(mode);
+  const { f, c1, c2, b1, pivotY } = g;
+
+  orbitCtrl.target.set(0, pivotY * 0.5, 0);
+
+  // Support legs
+  const sp = 0.9, lz = 0.5;
+  const legPairs = [[-sp, lz], [sp, lz], [-sp, -lz], [sp, -lz]];
+  for (const [x, z] of legPairs) {
+    const a = new THREE.Vector3(x, baseH, z);
+    const b = new THREE.Vector3(0, pivotY, 0);
+    const d = new THREE.Vector3().subVectors(b, a);
+    const len = d.length();
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rodR * 0.7, rodR * 0.7, len, 10), metalMat);
+    mesh.castShadow = true;
+    mesh.position.lerpVectors(a, b, 0.5);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+    standGroup.add(mesh);
+    legs.push(mesh);
+  }
+
+  // Top axle (thin pin, extends behind the rod)
+  topAxle = new THREE.Mesh(
+    new THREE.CylinderGeometry(axleRad, axleRad, zGap * 2, 8),
+    axleMat
+  );
+  topAxle.rotation.x = Math.PI / 2;
+  topAxle.position.set(0, pivotY, zGap / 2);
+  standGroup.add(topAxle);
+
+  // Arm 1 group
+  arm1Group = new THREE.Group();
+  arm1Group.position.set(0, pivotY, zGap);
+  standGroup.add(arm1Group);
+
+  rod1Mesh = new THREE.Mesh(new THREE.CylinderGeometry(rodR, rodR, L1, 12), metalMat);
+  rod1Mesh.position.y = -c1;
+  rod1Mesh.castShadow = true;
+  arm1Group.add(rod1Mesh);
+
+  // Middle axle (thin pin, rotates with arm1)
+  midAxle = new THREE.Mesh(
+    new THREE.CylinderGeometry(axleRad, axleRad, zGap * 2, 8),
+    axleMat
+  );
+  midAxle.rotation.x = Math.PI / 2;
+  midAxle.position.set(0, -b1, zGap / 2);
+  arm1Group.add(midAxle);
+
+  // Arm 2 group
+  arm2Group = new THREE.Group();
+  arm2Group.position.set(0, -b1, zGap);
+  arm1Group.add(arm2Group);
+
+  rod2Mesh = new THREE.Mesh(new THREE.CylinderGeometry(rodR * 0.95, rodR * 0.95, L2, 12), metalMat);
+  rod2Mesh.position.y = -c2;
+  rod2Mesh.castShadow = true;
+  arm2Group.add(rod2Mesh);
+
+  // Tip tracker (bottom end of Rod 2)
+  tipBottom = new THREE.Object3D();
+  tipBottom.position.y = -(1 - f) * L2;
+  arm2Group.add(tipBottom);
+
+  // End caps
+  function addCap(parent, y) {
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(rodR * 1.05, 8, 8), metalMat);
+    cap.position.y = y;
+    parent.add(cap);
+    caps.push(cap);
+  }
+  addCap(arm1Group, f * L1);
+  addCap(arm1Group, -(1 - f) * L1);
+  addCap(arm2Group, f * L2);
+  addCap(arm2Group, -(1 - f) * L2);
+}
+
+// ─── Trail ───
+
+const trailPositions = new Float32Array(MAX_TRAIL * 3);
+const trailColors    = new Float32Array(MAX_TRAIL * 3);
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+trailGeo.setAttribute('color',    new THREE.BufferAttribute(trailColors, 3));
+trailGeo.setDrawRange(0, 0);
+
+const trailLine = new THREE.Line(trailGeo,
+  new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8 })
+);
+scene.add(trailLine);
+
+let trailIdx = 0, trailFull = false;
+
+function pushTrailPoint(x, y, z) {
+  const i = trailIdx * 3;
+  trailPositions[i] = x; trailPositions[i+1] = y; trailPositions[i+2] = z;
+  const t = trailIdx / MAX_TRAIL;
+  trailColors[i]   = 0.35 + 0.50 * t;
+  trailColors[i+1] = 0.55 + 0.25 * (1-t);
+  trailColors[i+2] = 0.88;
+  trailIdx++;
+  if (trailIdx >= MAX_TRAIL) { trailIdx = 0; trailFull = true; }
+  trailGeo.setDrawRange(0, trailFull ? MAX_TRAIL : trailIdx);
+  trailGeo.attributes.position.needsUpdate = true;
+  trailGeo.attributes.color.needsUpdate = true;
+}
+
+// ─── Mode Switch ───
+
+function switchMode(mode) {
+  if (mode === currentMode) return;
+  currentMode = mode;
+  document.getElementById('mode-t').classList.toggle('active', mode === 't');
+  document.getElementById('mode-dp').classList.toggle('active', mode === 'dp');
+  recomputePhysConsts();
+  buildScene(mode);
+  resetSim();
+  playing = true;
+  document.getElementById('btn-play').classList.add('active');
+  document.getElementById('btn-pause').classList.remove('active');
+}
+
+// ─── Init ───
+
+recomputePhysConsts();
+buildScene(currentMode);
+
+// ─── UI ───
+
+const sT1 = document.getElementById('s-t1');
+const sT2 = document.getElementById('s-t2');
+const sSp = document.getElementById('s-sp');
+const vT1 = document.getElementById('v-t1');
+const vT2 = document.getElementById('v-t2');
+const vSp = document.getElementById('v-sp');
+
+sT1.addEventListener('input', () => vT1.textContent = sT1.value + '°');
+sT2.addEventListener('input', () => vT2.textContent = sT2.value + '°');
+sSp.addEventListener('input', () => { simSpeed = parseFloat(sSp.value); vSp.textContent = simSpeed.toFixed(1) + '×'; });
+
+document.getElementById('btn-play').addEventListener('click', () => {
+  playing = true;
+  document.getElementById('btn-play').classList.add('active');
+  document.getElementById('btn-pause').classList.remove('active');
+});
+document.getElementById('btn-pause').addEventListener('click', () => {
+  playing = false;
+  document.getElementById('btn-pause').classList.add('active');
+  document.getElementById('btn-play').classList.remove('active');
+});
+document.getElementById('btn-reset').addEventListener('click', () => {
+  resetSim();
+  playing = true;
+  document.getElementById('btn-play').classList.add('active');
+  document.getElementById('btn-pause').classList.remove('active');
+});
+
+document.getElementById('mode-t').addEventListener('click', () => switchMode('t'));
+document.getElementById('mode-dp').addEventListener('click', () => switchMode('dp'));
+
+const togTrail = document.getElementById('tog-trail');
+togTrail.addEventListener('click', () => {
+  showTrail = !showTrail;
+  togTrail.classList.toggle('on', showTrail);
+  trailLine.visible = showTrail;
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ─── Animation Loop ───
+
+let prevTime = performance.now();
+let trailAccum = 0;
+const TRAIL_INTERVAL = 0.006;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+
+  let wallDt = Math.min((now - prevTime) / 1000, 0.05);
+  prevTime = now;
+
+  if (playing) {
+    const simDt = wallDt * simSpeed;
+    const steps = Math.ceil(simDt / FIXED_DT);
+    const stepDt = simDt / steps;
+    for (let i = 0; i < steps; i++) simState = rk4Step(simState, stepDt);
+
+    const [th1, th2] = simState;
+    arm1Group.rotation.z = th1;
+    arm2Group.rotation.z = th2 - th1;
+
+    if (showTrail) {
+      trailAccum += simDt;
+      if (trailAccum >= TRAIL_INTERVAL) {
+        trailAccum -= TRAIL_INTERVAL;
+        const w = new THREE.Vector3();
+        tipBottom.getWorldPosition(w);
+        pushTrailPoint(w.x, w.y, w.z);
+      }
+    }
+  }
+
+  orbitCtrl.update();
+  renderer.render(scene, camera);
+}
+
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
